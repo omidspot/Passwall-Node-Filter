@@ -10,12 +10,14 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 
 ### Features
 
-- Shuffles the whole subscription and imports nodes in **random batches** (you choose the batch size).
+- Supports **several subscriptions**, each with its own **Enabled** switch. All enabled ones are merged, de-duplicated and shuffled into one random queue; nodes are imported in **random batches** (you choose the batch size). All nodes go into the same Passwall group.
+- **Protocol filter**: take only the protocols you tick (VLESS, VMess, Trojan, Shadowsocks, ShadowsocksR, Hysteria2, SOCKS, other). The log shows how many links of each protocol the subscriptions contain.
 - Each batch is imported into a **temporary group** (`<name>_tmp`), so healthy nodes from earlier batches are never wiped by a new import.
-- Three test stages — a node that fails an enabled stage is deleted:
+- Three test stages, **each can be switched on or off** — a node that fails an enabled stage is deleted:
   1. **TCP ping** (direct, Passwall stopped, parallel)
   2. **URL test** through the node (one or more URLs you choose, "any" or "all" must return HTTP 2xx)
   3. **Real Delay test** (like v2rayNG's *Test real delay*): a full HTTPS request through the node to a configurable URL (e.g. `generate_204`), best of N attempts, maximum delay in ms
+- Imports **`socks://` / `socks5://`** links itself (Passwall's own subscription import ignores them) as nodes, with the core you choose (Auto = the same core your VLESS nodes use in Passwall, Xray or Sing-box), and tests them like all others.
 - Keeps at most **N healthy nodes**; when there are more, the ones with the **lowest delay** are kept.
 - Repeats batches automatically until the target is reached, the subscription runs out, or you press **Stop**.
 - Optionally re-tests existing nodes of the group at the start of each run.
@@ -34,7 +36,7 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 
 **From LuCI (easiest)**
 
-1. Download `luci-app-pwfilter_2.3.2-1_all.ipk` from the [Releases](../../releases) page.
+1. Download `luci-app-pwfilter_2.5.0-1_all.ipk` from the [Releases](../../releases) page.
 2. Open **System → Software**.
 3. Click **Upload Package…**, choose the `.ipk`, then **Upload** and **Install**.
 4. Reload the LuCI page. The app appears under **Services → Passwall Node Filter**.
@@ -42,9 +44,9 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 **From SSH**
 
 ```sh
-scp luci-app-pwfilter_2.3.2-1_all.ipk root@192.168.1.1:/tmp/
+scp luci-app-pwfilter_2.5.0-1_all.ipk root@192.168.1.1:/tmp/
 ssh root@192.168.1.1
-opkg install /tmp/luci-app-pwfilter_2.3.2-1_all.ipk
+opkg install /tmp/luci-app-pwfilter_2.5.0-1_all.ipk
 ```
 
 **Uninstall**
@@ -56,7 +58,7 @@ opkg remove luci-app-pwfilter
 ### Usage
 
 1. Go to **Services → Passwall Node Filter**.
-2. Enter your **Subscription URL**.
+2. Under **Subscriptions** press **Add subscription**, enter a name and the URL, and keep **Enabled** ticked. Add more if you like; untick Enabled to skip one without deleting it.
 3. Set **batch size** (e.g. `30`) and **healthy target** (e.g. `10`).
 4. Adjust the Real Delay test (default: max `10000` ms) and other options if you want.
 5. Click **Save & Apply**, then **Run now**.
@@ -69,11 +71,14 @@ The kept nodes appear in Passwall under the group name you chose (default `pwfil
 
 | Option | Meaning |
 |---|---|
-| Subscription URL | URI-list subscription (plain or base64) |
+| Subscriptions | List of URI-list subscriptions (plain or base64), each with name, URL and Enabled |
+| Protocols | Only links of the ticked protocols enter the random queue |
+| Enable TCP ping test / Enable URL test | Switch these stages on or off (like Real Delay) |
 | Batch size | How many random configs are imported and tested per cycle |
 | Healthy target | Stop when this many healthy nodes are in the group |
 | Repeat until target | Keep taking new batches, or test only one batch |
 | Also test existing nodes | Re-test nodes already in the group at the start of a run |
+| Import socks:// links / Core | Add socks links as nodes itself; core: Auto (like your VLESS nodes), Xray or Sing-box |
 | Real Delay test | Enable the v2rayNG-style delay test |
 | Real Delay URLs | One or more test URLs (default `https://www.youtube.com/`); used in turn |
 | Max delay (ms) | Nodes slower than this are removed (`0` = accept any answer) |
@@ -100,7 +105,8 @@ Config: `/etc/config/pwfilter`
 
 - By default Passwall is **disabled during the run** exactly like on the Passwall page (Enable unticked + Save & Apply, so Passwall's DNS is switched off too) so tests use the direct internet. When the run ends or is stopped, Enable is ticked and applied again. If a run is killed (e.g. power loss), the next run restores Passwall first.
 - Nothing imported? Check `/tmp/pwfilter/sub.log` (output of Passwall's `subscribe.lua`) and `/tmp/pwfilter.log`.
-- The page title shows the installed version (e.g. `v2.3.2`). If you still see an old page after updating, press Ctrl+F5.
+- The page title shows the installed version (e.g. `v2.5.0`). If you still see an old page after updating, press Ctrl+F5.
+- Keep the batch size at **30–50** on small routers (the maximum is 100). A large batch makes Passwall's config and the import slow.
 - The log prints the exact reason when a node fails (port did not open, timeout, HTTP error, too slow).
 - Delay results depend on your line at that moment — adjust the maximum delay to your needs.
 
