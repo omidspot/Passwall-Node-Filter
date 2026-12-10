@@ -5,7 +5,7 @@
 A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/openwrt-passwall) / [Passwall 2](https://github.com/xiaorouji/openwrt-passwall2) node list healthy. It pulls random batches of nodes from your subscription, tests them, and keeps only the good ones.
 
 > ✅ **Tested** on a **Linksys EA8100** running **OpenWrt 23.05** with `luci-app-passwall` — it worked fine.
-> ⚠️ Version 3.0.0 (Passwall 2 support, per-protocol cores, flag renaming) was checked for syntax and with mock data only; please report problems, especially on Passwall 2.
+> ⚠️ Version 3.1.0 (Transfer test, Passwall 2 support, per-protocol cores, flag renaming) was checked for syntax and with mock data only; please report problems, especially on Passwall 2.
 
 ---
 
@@ -14,10 +14,11 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 - Supports **several subscriptions**, each with its own **Enabled** switch. All enabled ones are merged, de-duplicated and shuffled into one random queue; nodes are imported in **random batches** (you choose the batch size). All nodes go into the same Passwall group.
 - **Protocol filter**: take only the protocols you tick (VLESS, VMess, Trojan, Shadowsocks, ShadowsocksR, Hysteria2, SOCKS, other). The log shows how many links of each protocol the subscriptions contain.
 - Each batch is imported into a **temporary group** (`<name>_tmp`), so healthy nodes from earlier batches are never wiped by a new import.
-- Three test stages, **each can be switched on or off** — a node that fails an enabled stage is deleted:
+- Four test stages, **each can be switched on or off** — a node that fails an enabled stage is deleted:
   1. **TCP ping** (direct, Passwall stopped, parallel)
   2. **URL test** through the node (one or more URLs you choose, "any" or "all" must return HTTP 2xx)
   3. **Real Delay test** (like v2rayNG's *Test real delay*): a full HTTPS request through the node to a configurable URL (e.g. `generate_204`), best of N attempts, maximum delay in ms
+  4. **Transfer test**: downloads a file (default 1 MB from Cloudflare) through the node; it must finish completely and reach a minimum speed (default 100 KB/s). Removes nodes that have a good ping but cannot carry real traffic (images, videos, Telegram media). Runs last, only on nodes that passed the other tests.
 - **Passwall or Passwall 2**: choose *Passwall version* = Auto / Passwall / Passwall 2. Auto uses the installed one; if both are installed, the one that is enabled (Passwall 1 if both or none).
 - **Core per protocol**: for SS, Trojan, VMess, VLESS, Hysteria2 and Other (SOCKS) choose *Passwall setting*, Xray or Sing-box for the imported nodes.
 - **SOCKS** links are imported by Passwall itself; a direct-import fallback exists (off by default).
@@ -42,7 +43,7 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 
 **From LuCI (easiest)**
 
-1. Download `luci-app-pwfilter_3.0.0-2_all.ipk` from the [Releases](../../releases) page.
+1. Download `luci-app-pwfilter_3.1.0-2_all.ipk` from the [Releases](../../releases) page.
 2. Open **System → Software**.
 3. Click **Upload Package…**, choose the `.ipk`, then **Upload** and **Install**.
 4. Reload the LuCI page. The app appears under **Services → Passwall Node Filter**.
@@ -50,9 +51,9 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 **From SSH**
 
 ```sh
-scp luci-app-pwfilter_3.0.0-2_all.ipk root@192.168.1.1:/tmp/
+scp luci-app-pwfilter_3.1.0-2_all.ipk root@192.168.1.1:/tmp/
 ssh root@192.168.1.1
-opkg install /tmp/luci-app-pwfilter_3.0.0-2_all.ipk
+opkg install /tmp/luci-app-pwfilter_3.1.0-2_all.ipk
 ```
 
 **Uninstall**
@@ -66,7 +67,7 @@ opkg remove luci-app-pwfilter
 1. Go to **Services → Passwall Node Filter**.
 2. Under **Subscriptions** press **Add subscription**, enter a name and the URL, and keep **Enabled** ticked. Add more if you like; untick Enabled to skip one without deleting it.
 3. Set **batch size** (e.g. `30`) and **healthy target** (e.g. `10`).
-4. Adjust the Real Delay test (default: max `8000` ms, timeout 8 s, 2 attempts) and other options if you want.
+4. Adjust the Real Delay test (default: max `4000` ms, timeout 5 s, 2 attempts) and other options if you want.
 5. Click **Save & Apply**, then **Run now**.
 6. Watch progress in the **Live log** tab. Use **Stop** to cancel.
 7. **Reset to defaults** (next to Run / Stop) restores every setting, including the subscription URL, to the initial values. Nodes already in Passwall are not touched.
@@ -90,6 +91,7 @@ The kept nodes appear in Passwall under the group name you chose (default `pwfil
 | Core for SS / Trojan / VMess / VLESS / Hysteria2 / Other | Passwall setting, Xray or Sing-box for imported nodes |
 | Import socks:// links myself (fallback) | Off by default; Passwall imports socks itself |
 | Rename with flag + country + city | Off by default; format and GeoIP service (ip-api.com or ipwho.is) selectable |
+| Transfer test / file URLs / min speed / timeout / parallel | Download test through the node (default on, 1 MB, min 100 KB/s, 15 s, one node at a time) |
 | Real Delay test | Enable the v2rayNG-style delay test |
 | Real Delay URLs | One or more test URLs (default `https://www.youtube.com/`); used in turn |
 | Max delay (ms) | Nodes slower than this are removed (`0` = accept any answer) |
@@ -116,12 +118,12 @@ Config: `/etc/config/pwfilter`
 
 - By default Passwall is **disabled during the run** exactly like on the Passwall page (Enable unticked + Save & Apply, so Passwall's DNS is switched off too) so tests use the direct internet. When the run ends or is stopped, Enable is ticked and applied again. If a run is killed (e.g. power loss), the next run restores Passwall first.
 - Nothing imported? Check `/tmp/pwfilter.sub.log` (output of Passwall's `subscribe.lua`) and `/tmp/pwfilter.log`.
-- The page title shows the installed version (e.g. `v3.0.0`). If you still see an old page after updating, press Ctrl+F5.
+- The page title shows the installed version (e.g. `v3.1.0`). If you still see an old page after updating, press Ctrl+F5.
 - Keep the batch size at **30–50** on small routers (the maximum is 100). A large batch makes Passwall's config and the import slow.
 - The log prints the exact reason when a node fails (port did not open, timeout, HTTP error, too slow).
 - Delay results depend on your line at that moment — adjust the maximum delay to your needs.
 
-- **Flag renaming** sends the node IPs/hostnames' IPs to a third-party GeoIP service (ip-api.com or ipwho.is) — that is why it is off by default. It runs only on the final nodes, caches results in `/tmp/pwfilter.geo`, skips nodes already starting with a flag and stops after 2 consecutive failures. Windows shows flag emojis as letters (e.g. `DE`).
+- **Flag renaming** sends the node IPs/hostnames' IPs to a third-party GeoIP service (ip-api.com or ipwho.is) — that is why it is off by default. It runs only on the final nodes, caches results in `/tmp/pwfilter.geo`, always replaces the whole name with the real location of the IP (the original name is discarded) and stops after 2 consecutive failures. Windows shows flag emojis as letters (e.g. `DE`).
 - Passwall 2 support relies on its `subscribe.lua` working like Passwall 1's; if nothing is imported, check `/tmp/pwfilter.sub.log`.
 - The log of the last import is kept in `/tmp/pwfilter.sub.log`.
 
