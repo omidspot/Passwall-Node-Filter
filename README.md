@@ -5,14 +5,14 @@
 A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/openwrt-passwall) / [Passwall 2](https://github.com/xiaorouji/openwrt-passwall2) node list healthy. It pulls random batches of nodes from your subscription, tests them, and keeps only the good ones.
 
 > ✅ **Tested** on a **Linksys EA8100** running **OpenWrt 23.05** with `luci-app-passwall` — it worked fine.
-> ⚠️ Version 3.1.0 (Transfer test, Passwall 2 support, per-protocol cores, flag renaming) was checked for syntax and with mock data only; please report problems, especially on Passwall 2.
+> ⚠️ Version 3.2.0 (whole-subscription scan, tested-link memory, node replacement, Transfer test, Passwall 2 support, per-protocol cores, flag renaming) was checked for syntax and with mock data only; please report problems, especially on Passwall 2.
 
 ---
 
 ### Features
 
 - Supports **several subscriptions**, each with its own **Enabled** switch. All enabled ones are merged, de-duplicated and shuffled into one random queue; nodes are imported in **random batches** (you choose the batch size). All nodes go into the same Passwall group.
-- **Protocol filter**: take only the protocols you tick (VLESS, VMess, Trojan, Shadowsocks, ShadowsocksR, Hysteria2, SOCKS, other). The log shows how many links of each protocol the subscriptions contain.
+- **Protocol filter**: take only the protocols you tick (VLESS, VMess, Trojan, Shadowsocks, ShadowsocksR, Hysteria2, Hysteria v1, TUIC, AnyTLS, SOCKS, other). The log shows how many links of each protocol the subscriptions contain.
 - Each batch is imported into a **temporary group** (`<name>_tmp`), so healthy nodes from earlier batches are never wiped by a new import.
 - Four test stages, **each can be switched on or off** — a node that fails an enabled stage is deleted:
   1. **TCP ping** (direct, Passwall stopped, parallel)
@@ -23,10 +23,10 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 - **Core per protocol**: for SS, Trojan, VMess, VLESS, Hysteria2 and Other (SOCKS) choose *Passwall setting*, Xray or Sing-box for the imported nodes.
 - **SOCKS** links are imported by Passwall itself; a direct-import fallback exists (off by default).
 - Optional **flag + country + city names** for the final nodes (off by default; see notes).
-- Nodes used as the main node or referenced by shunt nodes are never deleted. Temporary files in `/tmp/pwfilter` are removed after each run.
+- Shunt / URLTest / Balancing nodes are skipped (never tested or deleted). A failed node that Passwall still uses directly (main node, shunt default) is **replaced by the best healthy node** at the end of the run, then deleted. URLTest/Balancing groups in *batch* mode are not touched. Temporary files in `/tmp/pwfilter` are removed after each run.
 - Keeps at most **N healthy nodes**; when there are more, the ones with the **lowest delay** are kept.
-- Repeats batches automatically until the target is reached, the subscription runs out, or you press **Stop**.
-- Optionally re-tests existing nodes of the group at the start of each run: only the ones pwfilter imported, or **every node in the group, including ones you added by hand**. A node selected as the main TCP/UDP node in Passwall is never deleted.
+- **Batches**: one batch only, repeat until the healthy target is reached, or **test the whole subscription** (every link, batch after batch, keeping the fastest nodes up to the target). Links tested in the last N hours (default 24) are not tested again.
+- Optionally re-tests existing nodes of the group at the start of each run: only the ones pwfilter imported, or **every node in the group, including ones you added by hand**.
 - **Removes duplicate nodes** at the end (same protocol, address, port and credentials; the name is ignored) and keeps the one with the lowest delay. If this frees slots, more batches are taken.
 - Optional scheduled run (every 1–24 hours) via cron. It schedules pwfilter only, never Passwall on/off.
 - Live log inside LuCI, Run / Stop buttons.
@@ -43,7 +43,7 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 
 **From LuCI (easiest)**
 
-1. Download `luci-app-pwfilter_3.1.0-2_all.ipk` from the [Releases](../../releases) page.
+1. Download `luci-app-pwfilter_3.2.0-1_all.ipk` from the [Releases](../../releases) page.
 2. Open **System → Software**.
 3. Click **Upload Package…**, choose the `.ipk`, then **Upload** and **Install**.
 4. Reload the LuCI page. The app appears under **Services → Passwall Node Filter**.
@@ -51,9 +51,9 @@ A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/o
 **From SSH**
 
 ```sh
-scp luci-app-pwfilter_3.1.0-2_all.ipk root@192.168.1.1:/tmp/
+scp luci-app-pwfilter_3.2.0-1_all.ipk root@192.168.1.1:/tmp/
 ssh root@192.168.1.1
-opkg install /tmp/luci-app-pwfilter_3.1.0-2_all.ipk
+opkg install /tmp/luci-app-pwfilter_3.2.0-1_all.ipk
 ```
 
 **Uninstall**
@@ -83,7 +83,8 @@ The kept nodes appear in Passwall under the group name you chose (default `pwfil
 | Enable TCP ping test / Enable URL test | Switch these stages on or off (like Real Delay) |
 | Batch size | How many random configs are imported and tested per cycle |
 | Healthy target | Stop when this many healthy nodes are in the group |
-| Repeat until target | Keep taking new batches, or test only one batch |
+| How many batches to take | One batch / until the healthy target / the whole subscription |
+| Do not test the same link again for (hours) | Links tested within this time are skipped (default 24, 0 = off; list in `/tmp/pwfilter.tested`) |
 | Also test existing nodes | Re-test nodes already in the group at the start of a run |
 | Which existing nodes to re-test | Only nodes imported by pwfilter, or all nodes in the group (including ones added by hand) |
 | Remove duplicate nodes | Delete duplicates at the end, keeping the lowest delay |
@@ -118,8 +119,10 @@ Config: `/etc/config/pwfilter`
 
 - By default Passwall is **disabled during the run** exactly like on the Passwall page (Enable unticked + Save & Apply, so Passwall's DNS is switched off too) so tests use the direct internet. When the run ends or is stopped, Enable is ticked and applied again. If a run is killed (e.g. power loss), the next run restores Passwall first.
 - Nothing imported? Check `/tmp/pwfilter.sub.log` (output of Passwall's `subscribe.lua`) and `/tmp/pwfilter.log`.
-- The page title shows the installed version (e.g. `v3.1.0`). If you still see an old page after updating, press Ctrl+F5.
-- Keep the batch size at **30–50** on small routers (the maximum is 100). A large batch makes Passwall's config and the import slow.
+- The page title shows the installed version (e.g. `v3.2.0`). If you still see an old page after updating, press Ctrl+F5.
+- Keep the batch size at **30–50** on small routers. There is no upper limit: if your hardware can take it you may use more, but a large batch makes Passwall's config and the import slow.
+- **Recommended setup:** keep your Shunt / URLTest / Balancing nodes in a **separate group** (for example `default`) and let pwfilter manage only its own group. A URLTest node in *batch* mode with `node_group` = the pwfilter group picks up the healthy nodes automatically. For URLTest use an interval of about 2 min and a tolerance of 100–200 ms.
+- **Free nodes:** prefer the **Sing-box core** — it supports AnyTLS, TUIC and the old Shadowsocks ciphers (`rc4-md5`, `aes-256-cfb`) that free lists often use, and Xray does not (as far as we know).
 - The log prints the exact reason when a node fails (port did not open, timeout, HTTP error, too slow).
 - Delay results depend on your line at that moment — adjust the maximum delay to your needs.
 
