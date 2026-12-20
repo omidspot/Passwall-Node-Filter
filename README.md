@@ -1,137 +1,115 @@
-# luci-app-pwfilter — Passwall Node Filter
+# luci-app-pwfilter
 
 **English** | [فارسی](README.fa.md)
 
-A LuCI app for OpenWrt that keeps your [Passwall](https://github.com/xiaorouji/openwrt-passwall) / [Passwall 2](https://github.com/xiaorouji/openwrt-passwall2) node list healthy. It pulls random batches of nodes from your subscription, tests them, and keeps only the good ones.
+Passwall / Passwall 2 node filter for OpenWrt. It pulls random batches of configs from your subscriptions, tests each one through its real core (Xray or sing-box), and keeps only the healthy ones in a Passwall node group. A LuCI page under **Services → Passwall Node Filter** controls everything.
 
-> ✅ **Tested** on a **Linksys EA8100** running **OpenWrt 23.05** with `luci-app-passwall` — it worked fine.
-> ⚠️ Version 3.2.0 (whole-subscription scan, tested-link memory, node replacement, Transfer test, Passwall 2 support, per-protocol cores, flag renaming) was checked for syntax and with mock data only; please report problems, especially on Passwall 2.
+Current version: **3.3.1**
 
----
+## How it works
 
-### Features
+Each run does this:
 
-- Supports **several subscriptions**, each with its own **Enabled** switch. All enabled ones are merged, de-duplicated and shuffled into one random queue; nodes are imported in **random batches** (you choose the batch size). All nodes go into the same Passwall group.
-- **Protocol filter**: take only the protocols you tick (VLESS, VMess, Trojan, Shadowsocks, ShadowsocksR, Hysteria2, Hysteria v1, TUIC, AnyTLS, SOCKS, other). The log shows how many links of each protocol the subscriptions contain.
-- Each batch is imported into a **temporary group** (`<name>_tmp`), so healthy nodes from earlier batches are never wiped by a new import.
-- Four test stages, **each can be switched on or off** — a node that fails an enabled stage is deleted:
-  1. **TCP ping** (direct, Passwall stopped, parallel)
-  2. **URL test** through the node (one or more URLs you choose, "any" or "all" must return HTTP 2xx)
-  3. **Real Delay test** (like v2rayNG's *Test real delay*): a full HTTPS request through the node to a configurable URL (e.g. `generate_204`), best of N attempts, maximum delay in ms
-  4. **Transfer test**: downloads a file (default 1 MB from Cloudflare) through the node; it must finish completely and reach a minimum speed (default 100 KB/s). Removes nodes that have a good ping but cannot carry real traffic (images, videos, Telegram media). Runs last, only on nodes that passed the other tests.
-- **Passwall or Passwall 2**: choose *Passwall version* = Auto / Passwall / Passwall 2. Auto uses the installed one; if both are installed, the one that is enabled (Passwall 1 if both or none).
-- **Core per protocol**: for SS, Trojan, VMess, VLESS, Hysteria2 and Other (SOCKS) choose *Passwall setting*, Xray or Sing-box for the imported nodes.
-- **SOCKS** links are imported by Passwall itself; a direct-import fallback exists (off by default).
-- Optional **flag + country + city names** for the final nodes (off by default; see notes).
-- Shunt / URLTest / Balancing nodes are skipped (never tested or deleted). A failed node that Passwall still uses directly (main node, shunt default) is **replaced by the best healthy node** at the end of the run, then deleted. URLTest/Balancing groups in *batch* mode are not touched. Temporary files in `/tmp/pwfilter` are removed after each run.
-- Keeps at most **N healthy nodes**; when there are more, the ones with the **lowest delay** are kept.
-- **Batches**: one batch only, repeat until the healthy target is reached, or **test the whole subscription** (every link, batch after batch, keeping the fastest nodes up to the target). Links tested in the last N hours (default 24) are not tested again.
-- Optionally re-tests existing nodes of the group at the start of each run: only the ones pwfilter imported, or **every node in the group, including ones you added by hand**.
-- **Removes duplicate nodes** at the end (same protocol, address, port and credentials; the name is ignored) and keeps the one with the lowest delay. If this frees slots, more batches are taken.
-- Optional scheduled run (every 1–24 hours) via cron. It schedules pwfilter only, never Passwall on/off.
-- Live log inside LuCI, Run / Stop buttons.
+1. Optionally re-tests nodes already in the target group.
+2. Downloads and merges all enabled subscriptions, removes duplicates, filters by protocol, and shuffles the links.
+3. Imports a batch of random links into a temporary group (`<name>_tmp`) using Passwall's own `subscribe.lua`. Healthy nodes from earlier runs are never wiped by a new import.
+4. Tests every candidate:
+   1. **TCP ping** (direct, no proxy). Hysteria, Hysteria2 and TUIC are UDP/QUIC protocols, so they skip this step.
+   2. **URL test**: opens URLs through the node (default: gstatic and Cloudflare `generate_204`).
+   3. **Real Delay** (like v2rayNG): full HTTPS requests through the node, default URL is YouTube.
+   4. **Transfer test**: downloads a file through the node (default 1 MB from Cloudflare) and checks the speed.
+5. Moves the survivors into the target group, fastest first, up to the configured maximum. Failing nodes are deleted.
+6. Repeats with new batches until the target is reached, the queue is empty, or the chosen run mode ends.
 
-### Requirements
+Every test starts the real core with Passwall's `app.sh run_socks`, so the node is tested with the same core Passwall will use.
 
-- OpenWrt 23.05 with LuCI
-- `luci-app-passwall` or `luci-app-passwall2`, and a core (`xray-core` or `sing-box`)
+## Requirements
+
+- OpenWrt with LuCI
+- Passwall or Passwall 2 (auto-detected)
 - `curl`
-- `tcping` or `nc` (optional — falls back to `curl` if `nc` lacks `-z`)
-- A subscription that is a **URI list** (plain or base64). Clash YAML and SSD are not supported.
+- Xray and/or sing-box, as used by your Passwall
 
-### Installation
+## Install
 
-**From LuCI (easiest)**
-
-1. Download `luci-app-pwfilter_3.2.0-1_all.ipk` from the [Releases](../../releases) page.
-2. Open **System → Software**.
-3. Click **Upload Package…**, choose the `.ipk`, then **Upload** and **Install**.
-4. Reload the LuCI page. The app appears under **Services → Passwall Node Filter**.
-
-**From SSH**
+Copy the `.ipk` to the router and install it:
 
 ```sh
-scp luci-app-pwfilter_3.2.0-1_all.ipk root@192.168.1.1:/tmp/
-ssh root@192.168.1.1
-opkg install /tmp/luci-app-pwfilter_3.2.0-1_all.ipk
+opkg install luci-app-pwfilter_3.3.1-1_all.ipk
 ```
 
-**Uninstall**
+Open **Services → Passwall Node Filter**, add a subscription, press **Save & Apply**, then **Run now**. Watch the **Live log** tab.
+
+Upgrading keeps your saved settings exactly as they are; new options are added with their defaults. If you upgrade from 3.2.x, check **Real Delay: attempts** (new default 3, with 2 required): with 2 attempts and 2 required, both must succeed.
+
+## Command line
 
 ```sh
-opkg remove luci-app-pwfilter
+pwfilter run         # run in the foreground
+pwfilter bg          # run in the background (log: /tmp/pwfilter.log)
+pwfilter stop        # stop a running job
+pwfilter reset       # restore all settings to defaults
+pwfilter cron_sync   # re-create the scheduled run
 ```
 
-### Usage
+## Main settings
 
-1. Go to **Services → Passwall Node Filter**.
-2. Under **Subscriptions** press **Add subscription**, enter a name and the URL, and keep **Enabled** ticked. Add more if you like; untick Enabled to skip one without deleting it.
-3. Set **batch size** (e.g. `30`) and **healthy target** (e.g. `10`).
-4. Adjust the Real Delay test (default: max `4000` ms, timeout 5 s, 2 attempts) and other options if you want.
-5. Click **Save & Apply**, then **Run now**.
-6. Watch progress in the **Live log** tab. Use **Stop** to cancel.
-7. **Reset to defaults** (next to Run / Stop) restores every setting, including the subscription URL, to the initial values. Nodes already in Passwall are not touched.
-
-The kept nodes appear in Passwall under the group name you chose (default `pwfilter`).
-
-### Settings
-
-| Option | Meaning |
-|---|---|
-| Subscriptions | List of URI-list subscriptions (plain or base64), each with name, URL and Enabled |
-| Protocols | Only links of the ticked protocols enter the random queue |
-| Enable TCP ping test / Enable URL test | Switch these stages on or off (like Real Delay) |
-| Batch size | How many random configs are imported and tested per cycle |
-| Healthy target | Stop when this many healthy nodes are in the group |
-| How many batches to take | One batch / until the healthy target / the whole subscription |
-| Do not test the same link again for (hours) | Links tested within this time are skipped (default 24, 0 = off; list in `/tmp/pwfilter.tested`) |
-| Also test existing nodes | Re-test nodes already in the group at the start of a run |
-| Which existing nodes to re-test | Only nodes imported by pwfilter, or all nodes in the group (including ones added by hand) |
-| Remove duplicate nodes | Delete duplicates at the end, keeping the lowest delay |
-| Passwall version | Auto / Passwall / Passwall 2 |
-| Core for SS / Trojan / VMess / VLESS / Hysteria2 / Other | Passwall setting, Xray or Sing-box for imported nodes |
-| Import socks:// links myself (fallback) | Off by default; Passwall imports socks itself |
-| Rename with flag + country + city | Off by default; format and GeoIP service (ip-api.com or ipwho.is) selectable |
-| Transfer test / file URLs / min speed / timeout / parallel | Download test through the node (default on, 1 MB, min 100 KB/s, 15 s, one node at a time) |
-| Real Delay test | Enable the v2rayNG-style delay test |
-| Real Delay URLs | One or more test URLs (default `https://www.youtube.com/`); used in turn |
-| Max delay (ms) | Nodes slower than this are removed (`0` = accept any answer) |
-| Real Delay timeout / attempts / parallel | Timeout, number of attempts (lowest result is used), parallel jobs |
-| Node group name | Passwall group for kept nodes (letters, digits, `-`, `_`) |
-| URL test URLs / requirement | URLs to test and whether any or all must succeed |
-| URL test / TCP options | Timeouts, attempts, parallel jobs |
-| Stop Passwall during the run | Tests use the direct internet (recommended) |
-| Start Passwall again afterwards | Restart Passwall when finished |
-| Automatic run | Run every N hours via cron |
-
-### Command line
-
-```sh
-pwfilter bg     # run in background (log: /tmp/pwfilter.log)
-pwfilter run    # run in foreground
-pwfilter stop   # stop a running job
-pwfilter reset  # reset all settings to defaults
-```
-
-Config: `/etc/config/pwfilter`
-
-### Notes & troubleshooting
-
-- By default Passwall is **disabled during the run** exactly like on the Passwall page (Enable unticked + Save & Apply, so Passwall's DNS is switched off too) so tests use the direct internet. When the run ends or is stopped, Enable is ticked and applied again. If a run is killed (e.g. power loss), the next run restores Passwall first.
-- Nothing imported? Check `/tmp/pwfilter.sub.log` (output of Passwall's `subscribe.lua`) and `/tmp/pwfilter.log`.
-- The page title shows the installed version (e.g. `v3.2.0`). If you still see an old page after updating, press Ctrl+F5.
-- Keep the batch size at **30–50** on small routers. There is no upper limit: if your hardware can take it you may use more, but a large batch makes Passwall's config and the import slow.
-- **Recommended setup:** keep your Shunt / URLTest / Balancing nodes in a **separate group** (for example `default`) and let pwfilter manage only its own group. A URLTest node in *batch* mode with `node_group` = the pwfilter group picks up the healthy nodes automatically. For URLTest use an interval of about 2 min and a tolerance of 100–200 ms.
-- **Free nodes:** prefer the **Sing-box core** — it supports AnyTLS, TUIC and the old Shadowsocks ciphers (`rc4-md5`, `aes-256-cfb`) that free lists often use, and Xray does not (as far as we know).
-- The log prints the exact reason when a node fails (port did not open, timeout, HTTP error, too slow).
-- Delay results depend on your line at that moment — adjust the maximum delay to your needs.
-
-- **Flag renaming** sends the node IPs/hostnames' IPs to a third-party GeoIP service (ip-api.com or ipwho.is) — that is why it is off by default. It runs only on the final nodes, caches results in `/tmp/pwfilter.geo`, always replaces the whole name with the real location of the IP (the original name is discarded) and stops after 2 consecutive failures. Windows shows flag emojis as letters (e.g. `DE`).
-- Passwall 2 support relies on its `subscribe.lua` working like Passwall 1's; if nothing is imported, check `/tmp/pwfilter.sub.log`.
-- The log of the last import is kept in `/tmp/pwfilter.sub.log`.
-
-### Tested on
-
-| Device | OpenWrt | Result |
+| Setting | Default | Meaning |
 |---|---|---|
-| Linksys EA8100 | 23.05 | ✅ Works |
+| Batch size | 30 | Random configs imported per batch |
+| Healthy target | 10 | Stop when the group has this many healthy nodes |
+| Run mode | until target | One batch / until target / whole subscription |
+| Skip tested links for (h) | 24 | Do not re-test the same link within this time |
+| Skip TCP ping for UDP protocols | on | Hysteria, Hysteria2, TUIC go straight to the next test |
+| Verify test port ownership | on | Fresh port per test and a check that this node's core is running |
+| Require HTTP 204 for generate_204 | on | A 200 or a redirect means a block page, so the node fails |
+| Real Delay attempts / must succeed | 3 / 2 | A node passes only if at least 2 of 3 attempts succeed |
+| Real Delay max delay | 4000 ms | Average delay limit |
+| Real Delay timeout | 5 s | Per attempt |
+| Minimum answer size | 1000 bytes | Real Delay answer must be at least this large (0 = off) |
+| Reject redirects to another site | on | Real Delay answer must come from the requested site |
+| Stop early when it can no longer pass | on | Skips the remaining Real Delay attempts of a dead node |
+| Connect timeouts | 4 / 5 / 5 s | URL test / Real Delay / Transfer test connection timeout |
+| Core start timeout | 10 s | Wait for a node's core to open its local test port |
+| First local test port | 61180 | Tests use a range of 3000 ports from here |
+| Transfer test | on, 100 KB/s, 15 s | Download must finish and be fast enough |
+| Disable Passwall during the run | on | Tests need the direct internet |
+| Run automatically every (h) | 1 | Schedules pwfilter only, not Passwall |
+
+Core per protocol (Xray / sing-box / Passwall setting), duplicate removal, protocol selection and optional GeoIP renaming are also available in the page.
+
+## Log
+
+When a test fails, the log line says why, for example `timeout, no answer from www.gstatic.com`, `the node could not reach ... (SOCKS handshake failed)` or `HTTP 503 from ...`.
+
+Each result line shows `[protocol/transport+tls/core]`, for example `[vless/ws+tls/Xray]`. UDP protocols (Hysteria, Hysteria2, TUIC) show `udp` instead of the transport. At the end of a run a summary shows passed/tested for each class, which helps to see what works with your subscription.
+
+## Notes and limitations
+
+- **Passwall is switched off while a run is active** so that the tests use the direct internet. A run can take several minutes. Pick the interval accordingly.
+- A node that Passwall currently uses as its main TCP/UDP node, or that a shunt/balancing node references, is never deleted. It is replaced by the best healthy node at the end of the run.
+- UDP protocols are not checked at the network level before the real tests. They are judged only by the real core tests.
+- The process check uses the config file name in the output of `ps w`. If your system does not show it, pwfilter logs a note and disables that check by itself.
+- GeoIP renaming sends node IPs to a third-party service. It is off by default.
+- Subscription formats: base64 or plain lists of URI links. Clash YAML and SSD are not supported.
+
+## Changelog
+
+### 3.3.1
+- The log says why a URL test or Real Delay attempt failed (timeout, HTTP code, SOCKS handshake failure, core not running).
+- UDP protocols are shown as `udp` in the log.
+- Every test behaviour is now a setting: minimum answer size, redirect check, early stop, connect timeouts, core start timeout, first test port.
+- The version in the LuCI page is read from the installed package (`pwfilter version`), no longer hard-coded. The page file is named after the version on purpose, so browsers never show a stale page after an upgrade.
+- Removed the settings migration on upgrade: your saved values are never changed. New options are added with their defaults.
+
+### 3.3.0
+- Hysteria, Hysteria2 and TUIC skip the TCP ping (option).
+- Port ownership check: a fresh port per test and a check that the core of the tested node is running (option).
+- Stricter tests: exact HTTP 204 for `generate_204` (option), minimum number of successful Real Delay attempts (option), answer validation (option).
+- Real Delay uses the average of successful attempts and stops early when it can no longer pass.
+- Log lines show protocol, transport and core, and a summary is printed at the end of each run.
+- Unified defaults: `delay_timeout=5`, `delay_max_ms=4000`, `delay_tries=3`.
+- The LuCI page file is now `settings33.js`.
+
+### 3.2.0
+- `run_mode` replaced "repeat until full". Hysteria, TUIC and AnyTLS got their own protocol options.
